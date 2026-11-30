@@ -1,12 +1,21 @@
 {{- if not (.Capabilities.APIVersions.Has "route.openshift.io/v1/Route") }}
 {{- if .Values.ingress.enabled }}
+{{- $annotations := deepCopy (.Values.ingress.annotations | default dict) }}
+{{- with include "invenio.ingress.traefikMiddlewareRefs" . }}
+  {{- $key := "traefik.ingress.kubernetes.io/router.middlewares" }}
+  {{- $refs := . }}
+  {{- with get $annotations $key }}
+    {{- $refs = printf "%s,%s" . $refs }}
+  {{- end }}
+  {{- $_ := set $annotations $key $refs }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: {{ include "invenio.fullname" . }}
-  {{- if .Values.ingress.annotations }}
+  {{- with $annotations }}
   annotations:
-    {{- .Values.ingress.annotations | toYaml | nindent 4}}
+    {{- toYaml . | nindent 4 }}
   {{- end }}
   labels:
     {{- include "invenio.labels" . | nindent 4 }}
@@ -34,7 +43,8 @@ spec:
 # Paths that must stay reachable without the main Ingress's annotations, e.g. its
 # IP allowlist (whitelist-source-range): health/status files polled by external
 # monitors. Same host and TLS secret; these longer paths win over the main Ingress's "/".
-# ImplementationSpecific because ingress-nginx's webhook rejects dots in Exact paths.
+# ImplementationSpecific because ingress-nginx's webhook rejects dots in Exact paths
+# (Traefik treats it as Prefix).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

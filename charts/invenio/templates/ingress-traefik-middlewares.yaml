@@ -1,0 +1,15 @@
+{{- if not (.Capabilities.APIVersions.Has "route.openshift.io/v1/Route") }}
+{{- if .Values.ingress.enabled }}
+{{- range $name, $spec := .Values.ingress.traefikMiddlewares }}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ include "invenio.fullname" $ }}-{{ $name }}
+  labels:
+    {{- include "invenio.labels" $ | nindent 4 }}
+spec:
+  {{- toYaml $spec | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}

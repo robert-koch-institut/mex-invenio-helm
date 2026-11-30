@@ -202,20 +202,23 @@ persistence:
 
 ingress:
   enabled: true
-  class: "nginx"
+  class: "traefik"
   tlsSecretNameOverride: stage-tls
   annotations:
-    kubernetes.io/ingress.class: "nginx"
-    #cert-manager.io/cluster-issuer: "letsencrypt-production"
-    #cert-manager.io/issue-temporary-certificate: "true"
-    #acme.cert-manager.io/http01-edit-in-place: "true"
-    nginx.ingress.kubernetes.io/from-to-www-redirect: "true"
-    nginx.ingress.kubernetes.io/proxy-body-size: "50G"
-    nginx.ingress.kubernetes.io/whitelist-source-range: "<placeholder>"
-    # Nginx timeout configuration for slow MEX record pages (5 minutes)
-    nginx.ingress.kubernetes.io/proxy-connect-timeout: "60"
-    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    # HTTPS only; Traefik's web entrypoint redirects HTTP to websecure (see traefik/values-mexhost.yaml).
+    # Body size and timeouts (formerly proxy-body-size / proxy-*-timeout) are set on the Traefik
+    # entrypoint, not per-Ingress.
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+  publicAnnotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+  traefikMiddlewares:
+    # IP allowlist (formerly nginx.ingress.kubernetes.io/whitelist-source-range). Not applied to publicPaths.
+    allowlist:
+      ipAllowList:
+        sourceRange:
+          - "<placeholder>"
 
 clusterissuer:
   email: "mex@rki.de"

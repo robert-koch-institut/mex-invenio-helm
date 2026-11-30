@@ -57,9 +57,16 @@ invenio:
 
 ingress:
   enabled: true
-  class: "nginx"
+  class: "traefik"
   annotations:
-    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+  publicPaths:
+    - /import-status.json
+  traefikMiddlewares:
+    allowlist:
+      ipAllowList:
+        sourceRange:
+          - 192.0.2.0/24
 
 web:
   autoscaler:
