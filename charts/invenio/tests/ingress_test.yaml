@@ -95,3 +95,47 @@ tests:
           path: spec.tls[0].hosts[0]
           value: test.example.com
         documentIndex: 1
+
+  - it: attaches traefikMiddlewares to the main Ingress only
+    release:
+      namespace: mex
+    set:
+      ingress.enabled: true
+      ingress.class: traefik
+      ingress.traefikMiddlewares:
+        allowlist:
+          ipAllowList:
+            sourceRange: ["10.0.0.1/32"]
+        headers:
+          headers:
+            stsSeconds: 31536000
+      ingress.publicPaths:
+        - /import-status.json
+    asserts:
+      - equal:
+          path: metadata.annotations["traefik.ingress.kubernetes.io/router.middlewares"]
+          value: mex-test-invenio-allowlist@kubernetescrd,mex-test-invenio-headers@kubernetescrd
+        documentIndex: 0
+      - notExists:
+          path: metadata.annotations
+        documentIndex: 1
+
+  - it: appends traefikMiddlewares to an existing router.middlewares annotation
+    release:
+      namespace: mex
+    set:
+      ingress.enabled: true
+      ingress.annotations:
+        traefik.ingress.kubernetes.io/router.middlewares: other-mw@kubernetescrd
+        traefik.ingress.kubernetes.io/router.tls: "true"
+      ingress.traefikMiddlewares:
+        allowlist:
+          ipAllowList:
+            sourceRange: ["10.0.0.1/32"]
+    asserts:
+      - equal:
+          path: metadata.annotations["traefik.ingress.kubernetes.io/router.middlewares"]
+          value: other-mw@kubernetescrd,mex-test-invenio-allowlist@kubernetescrd
+      - equal:
+          path: metadata.annotations["traefik.ingress.kubernetes.io/router.tls"]
+          value: "true"

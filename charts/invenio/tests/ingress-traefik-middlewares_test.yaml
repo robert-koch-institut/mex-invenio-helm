@@ -1,0 +1,49 @@
+suite: ingress traefik middlewares
+templates:
+  - templates/ingress-traefik-middlewares.yaml
+release:
+  name: test
+set:
+  invenio.hostname: "test.example.com"
+  rabbitmq.auth.password: "test"
+  postgresql.auth.password: "test"
+tests:
+  - it: is not rendered by default
+    set:
+      ingress.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: is not rendered when the ingress is disabled
+    set:
+      ingress.traefikMiddlewares:
+        allowlist:
+          ipAllowList:
+            sourceRange: ["10.0.0.1/32"]
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders one Middleware per entry with its spec
+    set:
+      ingress.enabled: true
+      ingress.traefikMiddlewares:
+        allowlist:
+          ipAllowList:
+            sourceRange: ["10.0.0.1/32", "192.0.2.0/24"]
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Middleware
+      - isAPIVersion:
+          of: traefik.io/v1alpha1
+      - equal:
+          path: metadata.name
+          value: test-invenio-allowlist
+      - equal:
+          path: spec
+          value:
+            ipAllowList:
+              sourceRange: ["10.0.0.1/32", "192.0.2.0/24"]
