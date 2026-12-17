@@ -5,7 +5,7 @@ Run it end to end on **staging first**, let staging soak, then repeat for **prod
 
 **Strategy:** Traefik is installed alongside ingress-nginx and tested on a temporary IP. At cutover, the
 existing floating IP moves from ingress-nginx's load balancer to Traefik's, so **no DNS change is needed**.
-The cost is a short outage while OpenStack rebuilds the load balancer (expect 5–10 minutes; time it on staging).
+The cost is a short outage while OpenStack rebuilds the load balancer (staging took about 2 minutes on 2026-12-17; allow 5–10 minutes).
 
 | | Staging | Production |
 |---|---|---|
@@ -35,6 +35,19 @@ export KUBECONFIG=<production kubeconfig> ENV=production HOST=mex.rki.de
 export FIP=$(dig +short "$HOST" | tail -1); echo "$FIP"
 
 export BACKUP=~/mex-traefik-backup/$ENV && mkdir -p "$BACKUP"
+
+# The Invenio upgrade used in 1.9 and 4.5. Extra helm arguments pass through, e.g. --dry-run=server.
+# It deliberately doesn't --set rabbitmq.auth.password: that would write the password into the pod specs
+# in plain text, where the live releases read it from the existing Secret.
+mex_upgrade() {
+  local s; s() { kubectl get secret mex-invenio-secrets -n mex -o jsonpath="{.data.$1}" | base64 -d; }
+  (cd charts/invenio && helm upgrade -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . \
+    --set postgresqlExternal.hostname="$(s 'postgresqlExternal\.hostname')" \
+    --set postgresqlExternal.database="$(s 'postgresqlExternal\.databaseName')" \
+    --set postgresqlExternal.password="$(s 'postgresqlExternal\.password')" \
+    --set postgresqlExternal.username="$(s 'postgresqlExternal\.username')" \
+    "$@")
+}
 ```
 
 ## 1. Preflight (no downtime, the day before)
@@ -116,6 +129,39 @@ service:
 EOF
 ```
 
+**1.9 Check that the Invenio upgrade changes only the ingress.** The per-environment values file can drift
+from what's deployed (on staging it was missing the `devSnapshot` settings, which would have deleted that
+CronJob, and had a newer image tag than the one running). Dry-run the 4.5 upgrade and diff it against the
+live release:
+
+```bash
+helm get manifest mex-invenio -n mex > "$BACKUP/manifest-live.yaml"
+mex_upgrade --dry-run=server | sed -n '/^MANIFEST:/,/^NOTES:/p' | sed '1d;$d' > "$BACKUP/manifest-new.yaml"
+python3 - "$BACKUP/manifest-live.yaml" "$BACKUP/manifest-new.yaml" <<'EOF'
+import sys, yaml, difflib
+load = lambda f: {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(open(f)) if d}
+old, new = load(sys.argv[1]), load(sys.argv[2])
+for k in sorted(old.keys() | new.keys()):
+    if k not in new: print("REMOVE", *k); continue
+    if k not in old: print("ADD", *k); continue
+    if k[0] == "Secret": continue  # never print secret contents
+    lines = [l for l in difflib.unified_diff(yaml.safe_dump(old[k]).splitlines(), yaml.safe_dump(new[k]).splitlines(), lineterm="", n=0)
+             if l[:1] in "+-" and l[:3] not in ("+++", "---") and "helm.sh/chart" not in l and "whitelist-source-range" not in l]
+    if lines: print("CHANGE", *k); print(*("    " + l[:150] for l in lines), sep="\n")
+EOF
+```
+
+Expected: both Ingresses move from `nginx` to `traefik` (and `mex-invenio-public` from `ImplementationSpecific` to
+`Exact`), the `mex-invenio-allowlist` Middleware is added, the ClusterIssuer's solver class changes, and the
+Deployments' config checksums change (so their pods do a rolling restart). Anything else, such as a `REMOVE`, an
+image change or env changes, means the values file has drifted. Copy the missing settings into the values file
+from `helm get values mex-invenio -n mex` (that output contains secrets; don't save it), or pin them for the
+cutover with extra `--set` arguments, e.g. `--set image.tag=<live tag>`. Rerun until only the expected changes
+remain, and note any extra arguments, as 4.5 needs the same ones.
+
+The diff output is safe to keep: secrets are skipped. `$BACKUP/manifest-*.yaml` do contain secrets, so they go
+when `$BACKUP` is deleted (section 7).
+
 ## 2. Install Traefik alongside ingress-nginx (no downtime)
 
 ```bash
@@ -154,7 +200,7 @@ Run these checks **from an allowlisted machine**, sending requests to the tempor
 | # | Check | Command | Expect |
 |---|---|---|---|
 | 3.1 | Home page | `curl -sS -o /dev/null -w '%{http_code}\n' --resolve $HOST:443:$TEMP_IP https://$HOST/` | `200` |
-| 3.2 | HTTP redirect | `curl -sI --resolve $HOST:80:$TEMP_IP http://$HOST/ \| grep -iE '^(HTTP\|location)'` | `301`, `Location: https://$HOST/` |
+| 3.2 | HTTP redirect | `curl -sI --resolve $HOST:80:$TEMP_IP http://$HOST/ \| grep -iE '^(HTTP\|location)'` | `308`, `Location: https://$HOST/` |
 | 3.3 | Certificate | `openssl s_client -connect $TEMP_IP:443 -servername $HOST </dev/null 2>/dev/null \| openssl x509 -noout -subject -enddate` | The current `$HOST` cert, not `TRAEFIK DEFAULT CERT` |
 | 3.4 | API | `curl -sS -o /dev/null -w '%{http_code}\n' --resolve $HOST:443:$TEMP_IP "https://$HOST/api/records?size=1"` | `200` |
 | 3.5 | Real client IP | `kubectl logs -n traefik deploy/traefik --tail=20` | Requests logged with **your public IP** first, not `10.250.x.x` |
@@ -208,23 +254,11 @@ kubectl get svc -n traefik traefik -w   # wait for EXTERNAL-IP to show $HOST (th
 
 Traefik is now on `$FIP` but has no routes, so `$HOST` returns 404 until the next step.
 
-**4.5 Switch the Invenio Ingress to Traefik.** This is the usual external-Postgres upgrade with this
-environment's values file:
+**4.5 Switch the Invenio Ingress to Traefik.** Run the upgrade checked in 1.9 (`mex_upgrade` from section 0),
+with any extra `--set` arguments that step needed:
 
 ```bash
-cd charts/invenio
-POSTGRESQL_HOSTNAME=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresqlExternal\.hostname}' | base64 -d) && \
-RABBITMQ_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.rabbitmq\.auth\.password}' | base64 -d) && \
-POSTGRESQL_DATABASE=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresqlExternal\.databaseName}' | base64 -d) && \
-POSTGRESQL_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresqlExternal\.password}' | base64 -d) && \
-POSTGRESQL_USERNAME=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresqlExternal\.username}' | base64 -d) && \
-helm upgrade -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . \
-  --set postgresqlExternal.hostname="$POSTGRESQL_HOSTNAME" \
-  --set rabbitmq.auth.password="$RABBITMQ_PASSWORD" \
-  --set postgresqlExternal.database="$POSTGRESQL_DATABASE" \
-  --set postgresqlExternal.password="$POSTGRESQL_PASSWORD" \
-  --set postgresqlExternal.username="$POSTGRESQL_USERNAME"
-cd ../..
+mex_upgrade   # plus the extra --set arguments from 1.9, if any
 kubectl get ingress,middleware -n mex
 ```
 
