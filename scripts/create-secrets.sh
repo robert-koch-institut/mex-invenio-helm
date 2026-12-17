@@ -160,8 +160,8 @@ fi
 
 echo
 echo -e "${GREEN}Next steps:${NC}"
-echo "1. Update your values-overrides-mexhost.yaml to use existingSecret: '$SECRET_NAME'"
+echo "1. Update your values-overrides-mexhost-<env>.yaml to use existingSecret: '$SECRET_NAME'"
 echo "2. Remove secret_key, security_login_salt, csrf_secret_salt from your values"
-echo "3. Deploy with: helm upgrade -f values-overrides-mexhost.yaml -n $NAMESPACE mex-invenio ."
+echo "3. Deploy with: helm upgrade -f values-overrides-mexhost-<env>.yaml -n $NAMESPACE mex-invenio ."
 echo
 echo -e "${YELLOW}Important: Add '$OUTPUT_FILE' to your .gitignore to avoid committing secrets!${NC}"

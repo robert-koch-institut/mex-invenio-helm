@@ -1,6 +1,6 @@
 # [Beta] Invenio Helm chart: RKI / mex instructions
 
-**Currently for DEV / CI - using pre-signed certificates on nginx ingress**
+**Currently for DEV / CI - using pre-signed certificates on the Traefik ingress**
 
 The deployment takes about 2-3 minutes. We've added an init container to the install-init
 job in order to wait for OpenSearch to become available. This in turn has required an
@@ -13,6 +13,35 @@ Tools required are `helm`, and [Kubectl](https://go.microsoft.com/fwlink/?linkid
 ## Connect to the cluster
 
 TODO: Plusserver docs
+
+## Install the Traefik ingress controller
+
+ingress-nginx is retired (no security patches since March 2026), so the cluster uses
+[Traefik](https://docs.plusserver.com/en/container/managed-kubernetes/tutorials/traefik-kubernetes-ingress-gateway/),
+installed from the upstream chart with `traefik/values-mexhost.yaml`:
+
+```bash
+helm upgrade --install traefik oci://ghcr.io/traefik/helm/traefik \
+  --version 43.0.0 \
+  --namespace traefik --create-namespace \
+  -f traefik/values-mexhost.yaml --wait
+```
+
+This creates the `traefik` IngressClass, the Middleware CRDs (used for the IP allowlist) and a
+LoadBalancer Service. Things to know:
+
+* **Client IPs / allowlist**: the OpenStack load balancer sends PROXY protocol v2 and Traefik only
+  trusts it from `proxyProtocol.trustedIPs`, which must be the Nodes CIDR shown in the PSKE dashboard.
+  If that's wrong, every request comes from a node IP and the allowlist blocks everyone.
+* **Uploads and slow pages**: Traefik's 60s default `readTimeout` is disabled on `websecure`, and the
+  Octavia timeouts are raised to 5 minutes on the Service. Body size limits are enforced by the
+  chart's own nginx (`nginx.*.client_max_body_size`).
+* **TLS**: Ingresses keep using the pre-created `stage-tls` / `prod-tls` secrets. HTTP is redirected to HTTPS
+  at the `web` entrypoint.
+
+### Migrating from ingress-nginx
+
+See [RUNBOOK-traefik-switchover.md](RUNBOOK-traefik-switchover.md) for the staging and production switchover.
 
 ## Install CertManager on the cluster
 
@@ -69,13 +98,25 @@ Note that you can add the argument `--debug` to all `helm` commands for a bit mo
 If the namespace invenio doesn't exist you need to add the argument `--create-namespace`.
 You can do a dry run of a `helm` command by adding, `--dry-run`.
 
-Some of the secret values in `values-overrides-mex.yaml` have been obscured with the text `REPLACE-ME` and not
+### Values files per environment
+
+The commands below use `values-overrides-mexhost-$ENV.yaml`, with `ENV` set to `staging` or `production`:
+
+```bash
+export ENV=staging   # or production
+```
+
+`values-overrides-mexhost-staging.yaml` and `values-overrides-mexhost-production.yaml` hold the real configuration
+(users, IP allowlist, floating IPs) and are **gitignored**. Never commit them; this repo is public.
+`values-overrides-mexhost-example.yaml` is the tracked template with `<placeholder>` values to create them from.
+
+Some of the secret values in `values-overrides-mexhost-$ENV.yaml` have been obscured with the text `REPLACE-ME` and not
 checked into the repo.
 These need to be supplied at runtime (so that they can be templated via GitHub Secrets for CI). Unfortunately this makes
 the following commands rather lengthy. Feel free to use environment variables to ease the process (see below).
 
 ```bash
-helm install -f values-overrides-mex.yaml -n mex mex-invenio . [--create-namespace] \
+helm install -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . [--create-namespace] \
   --set invenio.secret_key=<your_key> \
   --set invenio.security_login_salt=<your_login_salt> \
   --set invenio.csrf_secret_salt=<another_secret_salt> \
@@ -88,7 +129,7 @@ helm install -f values-overrides-mex.yaml -n mex mex-invenio . [--create-namespa
 If you want to apply a change of configuration you can upgrade like so:
 
 ```bash
-helm upgrade -f values-overrides-mex.yaml -n mex mex-invenio . \
+helm upgrade -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . \
   --set invenio.secret_key=<your_key> \
   --set invenio.security_login_salt=<your_login_salt> \
   --set invenio.csrf_secret_salt=<another_secret_salt> \
@@ -118,7 +159,7 @@ POSTGRESQL_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath=
 RABBITMQ_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.rabbitmq\.auth\.password}' | base64 -d)
 
 # Deploy with extracted secret values
-helm install -f values-overrides-mexhost.yaml -n mex mex-invenio . \
+helm install -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . \
   --set postgresql.auth.password="$POSTGRESQL_PASSWORD" \
   --set postgresql.auth.username="invenio" \
   --set postgresql.auth.database="invenio" \
@@ -135,7 +176,7 @@ POSTGRESQL_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath=
 POSTGRESQL_USERNAME=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresqlExternal\.username}' | base64 -d)
 
 # Deploy with extracted secret values
-helm install -f values-overrides-mexhost.yaml -n mex mex-invenio . \
+helm install -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . \
   --set postgresqlExternal.hostname="$POSTGRESQL_HOSTNAME" \
   --set rabbitmq.auth.password="$RABBITMQ_PASSWORD" \
   --set postgresqlExternal.database="$POSTGRESQL_DATABASE" \
@@ -188,7 +229,7 @@ POSTGRESQL_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath=
 RABBITMQ_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.rabbitmq\.auth\.password}' | base64 -d)
 
 # Upgrade deployment
-helm upgrade -f values-overrides-mexhost.yaml -n mex mex-invenio . \
+helm upgrade -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . \
   --set postgresql.auth.password="$POSTGRESQL_PASSWORD" \
   --set postgresql.auth.username="invenio" \
   --set postgresql.auth.database="invenio" \
@@ -205,7 +246,7 @@ POSTGRESQL_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath=
 POSTGRESQL_USERNAME=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresqlExternal\.username}' | base64 -d)
 
 # Upgrade deployment
-helm upgrade -f values-overrides-mexhost.yaml -n mex mex-invenio . \
+helm upgrade -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . \
   --set postgresqlExternal.hostname="$POSTGRESQL_HOSTNAME" \
   --set rabbitmq.auth.password="$RABBITMQ_PASSWORD" \
   --set postgresqlExternal.database="$POSTGRESQL_DATABASE" \
@@ -384,31 +425,27 @@ kubectl scale deployment --replicas=5 web -n mex
 
 ## IP Whitelist Management
 
-The ingress is configured with an IP whitelist to restrict access. To manage the whitelist directly on the cluster:
+Access is restricted by a Traefik `ipAllowList` Middleware (`mex-invenio-allowlist`) attached to the main Ingress.
+Paths in `ingress.publicPaths` are served by a separate Ingress without it. The list lives in
+`ingress.traefikMiddlewares.allowlist.ipAllowList.sourceRange` in your `values-overrides-*.yaml`.
 
 ### View current whitelist
 
 ```bash
-kubectl get ingress mex-invenio -n mex -o jsonpath='{.metadata.annotations.nginx\.ingress\.kubernetes\.io/whitelist-source-range}'
+kubectl get middleware mex-invenio-allowlist -n mex -o jsonpath='{.spec.ipAllowList.sourceRange}'
 ```
 
 ### Add an IP to the whitelist
 
-Replace the IP list with your desired whitelist (add your new IP to the existing list):
-
 ```bash
-kubectl patch ingress mex-invenio -n mex --type=json -p='[{"op": "replace", "path": "/metadata/annotations/nginx.ingress.kubernetes.io~1whitelist-source-range", "value": "5.181.57.18/32,77.98.243.228/32,81.158.246.198/32,146.90.80.159/32,82.37.113.44/32,86.129.227.2/32,78.144.22.157/32,193.175.81.14"}]'
+kubectl patch middleware mex-invenio-allowlist -n mex --type=json \
+  -p='[{"op": "add", "path": "/spec/ipAllowList/sourceRange/-", "value": "203.0.113.7/32"}]'
 ```
 
-### Verify the change
+The change takes effect within a few seconds; Traefik picks up Middleware changes without a reload.
 
-```bash
-kubectl get ingress mex-invenio -n mex -o jsonpath='{.metadata.annotations.nginx\.ingress\.kubernetes\.io/whitelist-source-range}'
-```
-
-The change takes effect within a few seconds. The nginx ingress controller will automatically reload with the new whitelist.
-
-**Note:** This is a runtime patch. To persist changes for future deployments, update the `nginx.ingress.kubernetes.io/whitelist-source-range` annotation in your `values-overrides-*.yaml` file.
+**Note:** This is a runtime patch and the next `helm upgrade` will overwrite it. To keep the change, add the IP
+to `sourceRange` in your `values-overrides-*.yaml` file.
 
 # Administration - Run commands in pods
 

@@ -1,0 +1,77 @@
+# Values for the upstream Traefik Helm chart (oci://ghcr.io/traefik/helm/traefik), replacing
+# ingress-nginx on the MEx PlusServer (PSKE) cluster. Install/upgrade: see README-mex.md "Traefik ingress".
+# Written against chart 43.0.0 / Traefik v3.8.0. Check `helm show values` when bumping the chart.
+
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+ingressClass:
+  enabled: true
+  # ingress-nginx is still the default class during the side-by-side window. Flip this to true
+  # once ingress-nginx is uninstalled, if anything relies on a default class.
+  isDefaultClass: false
+  name: traefik
+
+providers:
+  kubernetesCRD:
+    enabled: true   # Middleware CRDs (IP allowlist) rendered by the invenio chart
+  kubernetesIngress:
+    enabled: true
+    # Leave Ingress status alone while ingress-nginx also runs; set to true after cutover
+    publishedService:
+      enabled: false
+
+ports:
+  web:
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+    # Real client IPs for the IP allowlist: the OpenStack LB sends PROXY protocol v2 (see service
+    # annotations). trustedIPs must be the cluster's Nodes CIDR from the PSKE dashboard.
+    proxyProtocol:
+      trustedIPs: ["10.250.0.0/16"]  # TODO: confirm against the PSKE dashboard
+  websecure:
+    proxyProtocol:
+      trustedIPs: ["10.250.0.0/16"]  # TODO: confirm against the PSKE dashboard
+    transport:
+      respondingTimeouts:
+        # Traefik v3 defaults readTimeout to 60s, which cuts off large uploads (ingress-nginx allowed
+        # 50G bodies). 0 = no limit; body size itself is enforced by the chart's nginx
+        # (client_max_body_size). Traefik sets no default request body limit and no default
+        # backend response timeout, so proxy-body-size / proxy-read-timeout need no equivalent.
+        readTimeout: 0
+        writeTimeout: 0
+        idleTimeout: 180s
+
+service:
+  annotations:
+    loadbalancer.openstack.org/proxy-protocol: "v2"
+    loadbalancer.openstack.org/keep-floatingip: "true"
+    # Octavia timeouts for slow MEx record pages (5 minutes); default client-data is 50s
+    loadbalancer.openstack.org/timeout-client-data: "300000"
+    loadbalancer.openstack.org/timeout-member-connect: "60000"
+    loadbalancer.openstack.org/timeout-member-data: "300000"
+    loadbalancer.openstack.org/timeout-tcp-inspect: "60000"
+  spec:
+    type: LoadBalancer
+# Per environment, in a gitignored values-mexhost-{staging,production}.yaml layered on top of this
+# file (see RUNBOOK-traefik-switchover.md step 1.8):
+#
+#   service:
+#     annotations:
+#       # Publish the hostname instead of the IP in the Service status, so in-cluster traffic to the
+#       # public hostname goes through the LB (and gets a PROXY header) instead of kube-proxy's shortcut.
+#       loadbalancer.openstack.org/hostname: "<hostname>"
+#     spec:
+#       loadBalancerIP: "<existing floating IP>"
+#
+# (loadbalancer.openstack.org/load-balancer-address is written by the cloud controller, not an input.)
+
+log:
+  level: INFO
+accessLog:
+  enabled: true

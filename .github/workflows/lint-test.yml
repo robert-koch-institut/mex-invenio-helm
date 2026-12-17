@@ -56,7 +56,7 @@ jobs:
         run: |
           helm template test charts/invenio \
             -f charts/invenio/ci/full-values.yaml | \
-            kubeconform --strict --summary
+            kubeconform --strict --summary -skip Middleware
 
       # - name: create kind cluster
       #   if: steps.list-changed.outputs.changed == 'true'

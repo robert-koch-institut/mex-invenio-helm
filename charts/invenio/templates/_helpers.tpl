@@ -100,6 +100,20 @@ Return the proper Invenio image name
   {{- end }}
 {{- end -}}
 
+#######################     Ingress Traefik middlewares     #######################
+{{/*
+  Comma-separated references to the chart's Traefik Middlewares
+  (ingress.traefikMiddlewares), in the <namespace>-<name>@kubernetescrd form
+  expected by traefik.ingress.kubernetes.io/router.middlewares.
+*/}}
+{{- define "invenio.ingress.traefikMiddlewareRefs" -}}
+  {{- $refs := list }}
+  {{- range $name, $_ := .Values.ingress.traefikMiddlewares }}
+    {{- $refs = append $refs (printf "%s-%s-%s@kubernetescrd" $.Release.Namespace (include "invenio.fullname" $) $name) }}
+  {{- end }}
+  {{- join "," $refs }}
+{{- end -}}
+
 #######################     RabbitMQ connection configuration     #######################
 {{/*
   This template renders the name of the secret that stores the password for RabbitMQ.

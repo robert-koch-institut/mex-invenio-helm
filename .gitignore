@@ -6,3 +6,9 @@ CLAUDE.md
 
 # Generated secrets (never commit actual secrets!)
 secrets/*-generated.yaml
+
+# Real per-environment values (credentials, allowlists, floating IPs) - tracked files use placeholders
+charts/invenio/values-overrides-mexhost-staging.yaml
+charts/invenio/values-overrides-mexhost-production.yaml
+traefik/values-mexhost-staging.yaml
+traefik/values-mexhost-production.yaml
