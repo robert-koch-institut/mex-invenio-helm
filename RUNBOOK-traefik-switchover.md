@@ -37,16 +37,9 @@ export FIP=$(dig +short "$HOST" | tail -1); echo "$FIP"
 export BACKUP=~/mex-traefik-backup/$ENV && mkdir -p "$BACKUP"
 
 # The Invenio upgrade used in 1.9 and 4.5. Extra helm arguments pass through, e.g. --dry-run=server.
-# It deliberately doesn't --set rabbitmq.auth.password: that would write the password into the pod specs
-# in plain text, where the live releases read it from the existing Secret.
+# No secrets are passed: the values file references the existing Secrets (see README-mex.md "Secret management").
 mex_upgrade() {
-  local s; s() { kubectl get secret mex-invenio-secrets -n mex -o jsonpath="{.data.$1}" | base64 -d; }
-  (cd charts/invenio && helm upgrade -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . \
-    --set postgresqlExternal.hostname="$(s 'postgresqlExternal\.hostname')" \
-    --set postgresqlExternal.database="$(s 'postgresqlExternal\.databaseName')" \
-    --set postgresqlExternal.password="$(s 'postgresqlExternal\.password')" \
-    --set postgresqlExternal.username="$(s 'postgresqlExternal\.username')" \
-    "$@")
+  (cd charts/invenio && helm upgrade -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . "$@")
 }
 ```
 
@@ -140,8 +133,14 @@ helm get manifest mex-invenio -n mex > "$BACKUP/manifest-live.yaml"
 # The section 3 tests exercise the Middleware itself.
 mex_upgrade --dry-run=server --set-json 'ingress.traefikMiddlewares={}' | sed -n '/^MANIFEST:/,/^NOTES:/p' | sed '1d;$d' > "$BACKUP/manifest-new.yaml"
 python3 - "$BACKUP/manifest-live.yaml" "$BACKUP/manifest-new.yaml" <<'EOF'
-import sys, yaml, difflib
-load = lambda f: {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(open(f)) if d}
+import re, sys, yaml, difflib
+SENSITIVE = re.compile(r"PASSWORD|SECRET|SALT|KEY|TOKEN|URI", re.I)
+def scrub(o):  # hide inline env values that look secret, so the diff never prints a password
+    if isinstance(o, dict):
+        if isinstance(o.get("name"), str) and "value" in o and SENSITIVE.search(o["name"]): o = {**o, "value": "<redacted>"}
+        return {k: scrub(v) for k, v in o.items()}
+    return [scrub(v) for v in o] if isinstance(o, list) else o
+load = lambda f: {(d["kind"], d["metadata"]["name"]): scrub(d) for d in yaml.safe_load_all(open(f)) if d}
 old, new = load(sys.argv[1]), load(sys.argv[2])
 if not new: sys.exit("The dry run produced no manifest: read helm's error above. (Don't read this as everything being removed.)")
 for k in sorted(old.keys() | new.keys()):
@@ -156,7 +155,9 @@ EOF
 
 Expected: both Ingresses move from `nginx` to `traefik` (and `mex-invenio-public` from `ImplementationSpecific` to
 `Exact`), the ClusterIssuer's solver class changes, the Deployments' config checksums change (so their pods do
-a rolling restart), and the Redis StatefulSets gain a no-op `seLinuxOptions: null`. Anything else, such as a `REMOVE`, an
+a rolling restart), and the Redis StatefulSets gain a no-op `seLinuxOptions: null`. If the live release still has
+the Postgres password inline (deployed with the old `--set postgresqlExternal.password`), `INVENIO_DB_PASSWORD`
+also changes to a `secretKeyRef`; better to ship that in a separate upgrade before the cutover. Anything else, such as a `REMOVE`, an
 image change or env changes, means the values file has drifted. Copy the missing settings into the values file
 from `helm get values mex-invenio -n mex` (that output contains secrets; don't save it), or pin them for the
 cutover with extra `--set` arguments, e.g. `--set image.tag=<live tag>`. Rerun until only the expected changes
@@ -188,7 +189,7 @@ Create a **copy** of the Invenio Ingress and allowlist, with test names and clas
 cd charts/invenio
 helm template mex-invenio . -n mex -f values-overrides-mexhost-$ENV.yaml \
   -s templates/ingress.yaml -s templates/ingress-traefik-middlewares.yaml \
-  --set postgresqlExternal.hostname=x,postgresqlExternal.username=x,postgresqlExternal.password=x,postgresqlExternal.database=x,rabbitmq.auth.password=x \
+  --set rabbitmq.auth.password=x \
   | sed -e 's/^  name: mex-invenio$/  name: traefik-test/' \
         -e 's/^  name: mex-invenio-public$/  name: traefik-test-public/' \
         -e 's/^  name: mex-invenio-allowlist$/  name: traefik-test-allowlist/' \

@@ -116,12 +116,14 @@ postgresql:
   enabled: false
 
 # Provide these using --set argument, after pulling the secrets down from the vault:
-postgresqlExternal: 
+postgresqlExternal:
   hostname: "<placeholder>"
   port: 5432
   username: "<placeholder>"
-  password: "<placeholder>"
   database: "<placeholder>"
+  # Password read from the Secret made by scripts/create-secrets.sh, so it never sits in a pod spec or values file
+  existingSecret: mex-invenio-secrets
+  existingSecretPasswordKey: postgresqlExternal.password
 
 opensearch:
   enabled: true
@@ -179,7 +181,10 @@ rabbitmq:
     # Default in RabbitMQ 4.x is 30 minutes (1800000 ms)
     # This prevents "PRECONDITION_FAILED - delivery acknowledgement timed out" errors
     consumer_timeout = 7200000
-  # rabbitmq.auth.password: provide via --set argument, after pulling the secret down from the vault
+  auth:
+    # Created by hand before the first install (see README-mex.md "Secret management"); RabbitMQ and every pod read it
+    existingPasswordSecret: mex-invenio-rabbitmq-auth
+    existingSecretPasswordKey: rabbitmq-password
 
 redis:
   enabled: true

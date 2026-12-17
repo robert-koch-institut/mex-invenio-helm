@@ -110,90 +110,77 @@ export ENV=staging   # or production
 (users, IP allowlist, floating IPs) and are **gitignored**. Never commit them; this repo is public.
 `values-overrides-mexhost-example.yaml` is the tracked template with `<placeholder>` values to create them from.
 
-Some of the secret values in `values-overrides-mexhost-$ENV.yaml` have been obscured with the text `REPLACE-ME` and not
-checked into the repo.
-These need to be supplied at runtime (so that they can be templated via GitHub Secrets for CI). Unfortunately this makes
-the following commands rather lengthy. Feel free to use environment variables to ease the process (see below).
+No secrets are passed on the command line. The values files reference two Kubernetes Secrets in the `mex`
+namespace, which are created once per cluster (see [Secret management](#secret-management)), so install and
+upgrade are a single command.
 
-```bash
-helm install -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . [--create-namespace] \
-  --set invenio.secret_key=<your_key> \
-  --set invenio.security_login_salt=<your_login_salt> \
-  --set invenio.csrf_secret_salt=<another_secret_salt> \
-  --set rabbitmq.auth.password=<your_mq_password> \
-  --set postgresql.auth.password=<your_pg_password>
-```
+## Secret management
 
-`mex-invenio` is the deployment name in `helm`, which you'll use for subsequent management commands.
+| Secret | Created by | Keys | Used for |
+|---|---|---|---|
+| `mex-invenio-secrets` | `scripts/create-secrets.sh` | `INVENIO_SECRET_KEY`, `INVENIO_CSRF_SECRET_SALT`, `INVENIO_SECURITY_LOGIN_SALT`, `MEX_IMPORT_*`, `postgresqlExternal.{hostname,username,password,databaseName}`, `rabbitmq.auth.password`, `OPENSEARCH_INITIAL_ADMIN_PASSWORD` (unused; production's Secret predates it) | Loaded whole into the web, worker and import pods (`invenio.existingSecret`). The Postgres password is read from `postgresqlExternal.password` (`postgresqlExternal.existingSecret`) |
+| `mex-invenio-rabbitmq-auth` | By hand, see below | `rabbitmq-password` | RabbitMQ itself and every pod's broker password (`rabbitmq.auth.existingPasswordSecret`) |
 
-If you want to apply a change of configuration you can upgrade like so:
+The Postgres hostname, username and database name are also stored in the gitignored values files
+(`postgresqlExternal`); they aren't secret, and `mex-invenio-secrets` keeps a copy. `scripts/create-secrets.sh`
+asks for them along with the password.
 
-```bash
-helm upgrade -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . \
-  --set invenio.secret_key=<your_key> \
-  --set invenio.security_login_salt=<your_login_salt> \
-  --set invenio.csrf_secret_salt=<another_secret_salt> \
-  --set rabbitmq.auth.password=<your_mq_password> \
-  --set postgresql.auth.password=<your_pg_password>
-```
+### 1. Create the secrets (new cluster only)
 
-You **MUST** provide the same secrets as before if you wish for the existing data in the instance to be accessible.
-
-## Secret Management
-
-The project uses Kubernetes secrets for secure credential storage:
-
-### 1. Create secrets
-Run the interactive script to generate and apply secrets:
 ```bash
 scripts/create-secrets.sh
 ```
 
-### 2. Deploy with secrets
-Extract secret values and use `--set` flags:
+Then create the RabbitMQ Secret from the password the script generated (the two copies must match):
 
-#### For containerised PostgreSQL deployment:
 ```bash
-# Extract password values from secret
-POSTGRESQL_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresql\.auth\.password}' | base64 -d)
-RABBITMQ_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.rabbitmq\.auth\.password}' | base64 -d)
-
-# Deploy with extracted secret values
-helm install -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . \
-  --set postgresql.auth.password="$POSTGRESQL_PASSWORD" \
-  --set postgresql.auth.username="invenio" \
-  --set postgresql.auth.database="invenio" \
-  --set rabbitmq.auth.password="$RABBITMQ_PASSWORD"
+kubectl create secret generic mex-invenio-rabbitmq-auth -n mex \
+  --from-literal=rabbitmq-password="$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.rabbitmq\.auth\.password}' | base64 -d)"
 ```
 
-#### For external PostgreSQL deployment:
-```bash
-# Extract secret values for external PostgreSQL
-POSTGRESQL_HOSTNAME=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresqlExternal\.hostname}' | base64 -d)
-RABBITMQ_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.rabbitmq\.auth\.password}' | base64 -d)
-POSTGRESQL_DATABASE=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresqlExternal\.databaseName}' | base64 -d)
-POSTGRESQL_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresqlExternal\.password}' | base64 -d)
-POSTGRESQL_USERNAME=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresqlExternal\.username}' | base64 -d)
+Both Secrets survive `helm uninstall` and are reused on reinstall. Changing a password in them later doesn't
+change the services themselves: Postgres is external, and RabbitMQ keeps its password in its volume.
 
-# Deploy with extracted secret values
-helm install -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . \
-  --set postgresqlExternal.hostname="$POSTGRESQL_HOSTNAME" \
-  --set rabbitmq.auth.password="$RABBITMQ_PASSWORD" \
-  --set postgresqlExternal.database="$POSTGRESQL_DATABASE" \
-  --set postgresqlExternal.password="$POSTGRESQL_PASSWORD" \
-  --set postgresqlExternal.username="$POSTGRESQL_USERNAME"
+### 2. Install
+
+```bash
+helm install -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . [--create-namespace]
 ```
 
-### 3. Available secret keys
-- `postgresql.auth.password`: PostgreSQL database password
-- `rabbitmq.auth.password`: RabbitMQ message queue password
-- `OPENSEARCH_INITIAL_ADMIN_PASSWORD`: OpenSearch initial admin password (currently unused - see note below)
-- `INVENIO_SECRET_KEY`: Application secret key
-- `INVENIO_CSRF_SECRET_SALT`: CSRF protection salt
-- `INVENIO_SECURITY_LOGIN_SALT`: Login security salt
-- `MEX_IMPORT_*`: S3 import configuration (endpoint, credentials, bucket, etc.)
+`mex-invenio` is the deployment name in `helm`, which you'll use for subsequent management commands.
 
-#### OpenSearch Security Status
+### 3. Upgrade
+
+```bash
+helm upgrade -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio .
+```
+
+Changes such as replacing the image hash (for a code update) will trigger a rolling-restart of the web and worker pods.
+New ones will appear with a new hash name, and the old ones will terminate in turn. This only works if the charts use full image hashes; `:latest`
+doesn't constitute a change to the charts so won't recognise the update and perform the rolling restart.
+
+Before upgrading, check what will change. The values file may have drifted from what's deployed:
+
+```bash
+helm upgrade -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . --dry-run=server
+```
+
+Its output includes rendered Secrets, so don't paste it anywhere. `RUNBOOK-traefik-switchover.md` step 1.9 has a
+script that diffs it against `helm get manifest` and redacts secret values.
+
+Don't add the old `--set` arguments:
+
+- `--set rabbitmq.auth.password=...` or `--set postgresqlExternal.password=...` write the password into the
+  pod specs in plain text, overriding the Secret references.
+- `--set invenio.secret_key/security_login_salt/csrf_secret_salt` are deprecated in the chart and do nothing;
+  those values come from `mex-invenio-secrets`.
+- `--set importjob.persistence.storageClass=default` (an old workaround) now breaks the upgrade: the
+  `mex-invenio-import-data` PVC is `nfs-client` on both clusters, and a bound PVC's storage class can't change.
+
+The chart no longer bundles a PostgreSQL subchart, so older instructions for a "containerised PostgreSQL"
+deployment (`--set postgresql.auth.*`) no longer apply.
+
+### OpenSearch security status
 
 **Current State (Staging)**: OpenSearch security is **disabled** for staging environment.
 
@@ -215,63 +202,6 @@ Enabling OpenSearch security requires application-level changes in the MEX Inven
 **Secret Retention**: The `OPENSEARCH_INITIAL_ADMIN_PASSWORD` secret is retained in the Kubernetes secret for future use when security is properly implemented.
 
 **Configuration Location**: See `values-overrides-mexhost-staging.yaml` where security is explicitly disabled with commented-out `extraEnvs` configuration showing how to pass the password when ready.
-
-### 4. Upgrade commands
-
-Changes such as replacing the image hash (for a code update) will trigger a rolling-restart of the web and worker pods.
-New ones will appear with a new hash name, and the old ones will terminate in turn. This only works if the charts use full image hashes; `:latest`
-doesn't constitute a change to the charts so won't recognise the update and perform the rolling restart.
-
-#### For containerised PostgreSQL deployment:
-```bash
-# Extract passwords
-POSTGRESQL_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresql\.auth\.password}' | base64 -d)
-RABBITMQ_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.rabbitmq\.auth\.password}' | base64 -d)
-
-# Upgrade deployment
-helm upgrade -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . \
-  --set postgresql.auth.password="$POSTGRESQL_PASSWORD" \
-  --set postgresql.auth.username="invenio" \
-  --set postgresql.auth.database="invenio" \
-  --set rabbitmq.auth.password="$RABBITMQ_PASSWORD"
-```
-
-#### For external PostgreSQL deployment:
-```bash
-# Extract secret values for external PostgreSQL
-POSTGRESQL_HOSTNAME=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresqlExternal\.hostname}' | base64 -d)
-RABBITMQ_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.rabbitmq\.auth\.password}' | base64 -d)
-POSTGRESQL_DATABASE=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresqlExternal\.databaseName}' | base64 -d)
-POSTGRESQL_PASSWORD=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresqlExternal\.password}' | base64 -d)
-POSTGRESQL_USERNAME=$(kubectl get secret mex-invenio-secrets -n mex -o jsonpath='{.data.postgresqlExternal\.username}' | base64 -d)
-
-# Upgrade deployment
-helm upgrade -f values-overrides-mexhost-$ENV.yaml -n mex mex-invenio . \
-  --set postgresqlExternal.hostname="$POSTGRESQL_HOSTNAME" \
-  --set rabbitmq.auth.password="$RABBITMQ_PASSWORD" \
-  --set postgresqlExternal.database="$POSTGRESQL_DATABASE" \
-  --set postgresqlExternal.password="$POSTGRESQL_PASSWORD" \
-  --set postgresqlExternal.username="$POSTGRESQL_USERNAME"
-```
-
-#### Known issue: `importjob.persistence.storageClass` on upgrade
-
-The chart's default `importjob.persistence.storageClass` is `""`, so `templates/import-pvc.yaml` omits
-`storageClassName` from the rendered PVC. The already-bound `mex-invenio-import-data` PVC on staging (and
-possibly other environments) has `storageClassName: default` explicitly set from an earlier install, and
-Kubernetes forbids changing that field on a bound PVC. Without a workaround, `helm upgrade` fails with:
-
-```
-cannot patch "mex-invenio-import-data" with kind PersistentVolumeClaim: ... spec is immutable after creation
-```
-
-**Temporary workaround:** add `--set importjob.persistence.storageClass=default` to the upgrade command so the
-rendered value matches what's already bound, avoiding the diff. This is not a real fix — we do want
-`values-overrides-*.yaml` to declare the correct storage class explicitly rather than relying on an ad hoc
-`--set` flag, but setting it in the values file won't help on an *upgrade* of an existing bound PVC (same
-immutability problem would apply the first time the value file's setting differs from what's live). Recreating
-the PVC (e.g. during a full teardown/reinstall, see "Teardown" below) would allow the values file to take over
-cleanly.
 
 ## Checking on installation progress
 
@@ -413,7 +343,7 @@ kubectl get pvc -n mex
 
 Both commands should return "No resources found in mex namespace."
 
-**Note:** The Kubernetes secrets (`mex-invenio-secrets`) are preserved and will be reused on the next installation.
+**Note:** The Kubernetes secrets (`mex-invenio-secrets`, `mex-invenio-rabbitmq-auth`) are preserved and will be reused on the next installation.
 
 ## Scale
 
