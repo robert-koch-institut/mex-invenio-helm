@@ -31,12 +31,15 @@ ports:
           scheme: https
           permanent: true
     # Real client IPs for the IP allowlist: the OpenStack LB sends PROXY protocol v2 (see service
-    # annotations). trustedIPs must be the cluster's Nodes CIDR from the PSKE dashboard.
+    # annotations). trustedIPs must cover the cluster's Nodes CIDR (PSKE dashboard) and its Pods CIDR:
+    # with externalTrafficPolicy Cluster, Cilium SNATs LB traffic to the node's cilium_host IP, which
+    # is in the pod range (seen on staging 2026-12-17). Check `kubectl get nodes -o
+    # jsonpath='{.items[*].spec.podCIDR}'` on each cluster.
     proxyProtocol:
-      trustedIPs: ["10.250.0.0/16"]  # TODO: confirm against the PSKE dashboard
+      trustedIPs: ["10.250.0.0/16", "10.96.0.0/16"]  # Nodes CIDR, Pods CIDR
   websecure:
     proxyProtocol:
-      trustedIPs: ["10.250.0.0/16"]  # TODO: confirm against the PSKE dashboard
+      trustedIPs: ["10.250.0.0/16", "10.96.0.0/16"]  # Nodes CIDR, Pods CIDR
     transport:
       respondingTimeouts:
         # Traefik v3 defaults readTimeout to 60s, which cuts off large uploads (ingress-nginx allowed

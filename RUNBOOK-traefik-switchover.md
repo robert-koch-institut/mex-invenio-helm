@@ -85,9 +85,16 @@ helm history mex-invenio -n mex --max 1 | tee "$BACKUP/mex-invenio-revision.txt"
 
 (Don't save `helm get values mex-invenio`: it contains the secrets passed with `--set`.)
 
-**1.6 Confirm the Nodes CIDR.** In the PSKE dashboard, check the cluster's *Nodes CIDR*. It must match
-`proxyProtocol.trustedIPs` (`10.250.0.0/16`) in `traefik/values-mexhost.yaml`. If it doesn't, fix the file and
-commit before continuing. A wrong value makes every request look like it comes from a node, and the allowlist blocks everyone.
+**1.6 Confirm the Nodes and Pods CIDRs.** `proxyProtocol.trustedIPs` in `traefik/values-mexhost.yaml`
+(`10.250.0.0/16`, `10.96.0.0/16`) must cover both the node IPs and the pod range. Cilium SNATs load-balancer
+traffic to each node's `cilium_host` IP, which is in the pod range. Check with:
+
+```bash
+kubectl get nodes -o jsonpath='{range .items[*]}{.status.addresses[?(@.type=="InternalIP")].address}{" "}{.spec.podCIDR}{"\n"}{end}'
+```
+
+If either falls outside `trustedIPs`, fix the file and commit before continuing. A wrong value makes every
+request look like it comes from inside the cluster, and the allowlist blocks everyone (check 3.5 catches this).
 
 **1.7 Check the allowlist** in `values-overrides-mexhost-$ENV.yaml`
 (`ingress.traefikMiddlewares.allowlist.ipAllowList.sourceRange`) against the live one. Someone may have patched
