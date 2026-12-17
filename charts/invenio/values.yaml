@@ -69,6 +69,7 @@ ingress:
   tlsSecretNameOverride: ""
   ## @param ingress.publicPaths Paths served through a second Ingress that does not get
   ## ingress.annotations, e.g. to keep a status file reachable for monitors despite an IP allowlist.
+  ## Each is matched with pathType Exact (only that path, nothing beneath or after it).
   ## e.g:
   ## publicPaths:
   ##   - /import-status.json
