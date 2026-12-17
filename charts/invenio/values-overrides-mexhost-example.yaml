@@ -210,6 +210,9 @@ ingress:
     # entrypoint, not per-Ingress.
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
+  # Served without the IP allowlist (polled by external monitors); matched with pathType Exact.
+  publicPaths:
+    - /import-status.json
   publicAnnotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
