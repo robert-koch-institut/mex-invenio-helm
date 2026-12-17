@@ -136,11 +136,14 @@ live release:
 
 ```bash
 helm get manifest mex-invenio -n mex > "$BACKUP/manifest-live.yaml"
-mex_upgrade --dry-run=server | sed -n '/^MANIFEST:/,/^NOTES:/p' | sed '1d;$d' > "$BACKUP/manifest-new.yaml"
+# Until Traefik is installed (section 2) the cluster doesn't know the Middleware kind, so leave it out here.
+# The section 3 tests exercise the Middleware itself.
+mex_upgrade --dry-run=server --set-json 'ingress.traefikMiddlewares={}' | sed -n '/^MANIFEST:/,/^NOTES:/p' | sed '1d;$d' > "$BACKUP/manifest-new.yaml"
 python3 - "$BACKUP/manifest-live.yaml" "$BACKUP/manifest-new.yaml" <<'EOF'
 import sys, yaml, difflib
 load = lambda f: {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(open(f)) if d}
 old, new = load(sys.argv[1]), load(sys.argv[2])
+if not new: sys.exit("The dry run produced no manifest: read helm's error above. (Don't read this as everything being removed.)")
 for k in sorted(old.keys() | new.keys()):
     if k not in new: print("REMOVE", *k); continue
     if k not in old: print("ADD", *k); continue
@@ -152,12 +155,13 @@ EOF
 ```
 
 Expected: both Ingresses move from `nginx` to `traefik` (and `mex-invenio-public` from `ImplementationSpecific` to
-`Exact`), the `mex-invenio-allowlist` Middleware is added, the ClusterIssuer's solver class changes, and the
-Deployments' config checksums change (so their pods do a rolling restart). Anything else, such as a `REMOVE`, an
+`Exact`), the ClusterIssuer's solver class changes, the Deployments' config checksums change (so their pods do
+a rolling restart), and the Redis StatefulSets gain a no-op `seLinuxOptions: null`. Anything else, such as a `REMOVE`, an
 image change or env changes, means the values file has drifted. Copy the missing settings into the values file
 from `helm get values mex-invenio -n mex` (that output contains secrets; don't save it), or pin them for the
 cutover with extra `--set` arguments, e.g. `--set image.tag=<live tag>`. Rerun until only the expected changes
-remain, and note any extra arguments, as 4.5 needs the same ones.
+remain, and note any extra arguments, as 4.5 needs the same ones (but not the `--set-json`: at 4.5 the Middleware
+must be created).
 
 The diff output is safe to keep: secrets are skipped. `$BACKUP/manifest-*.yaml` do contain secrets, so they go
 when `$BACKUP` is deleted (section 7).
